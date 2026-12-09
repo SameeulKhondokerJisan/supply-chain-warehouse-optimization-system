@@ -1,8 +1,82 @@
 #include <stdio.h>
+#include <limits.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <math.h>
+
+
+/* ===================== INPUT HELPERS ===================== */
+/* Every read takes one whole line, so a wrong entry cannot leave text behind for the next prompt.
+   A line longer than the field is refused and asked for again, never cut short and saved.
+   Windows line endings (\r\n) are accepted. At the end of input (Ctrl+D, or a closed pipe)
+   the program exits instead of looping. */
+
+static void read_line(char *buf, size_t size) {
+    for (;;) {
+        if (!fgets(buf, (int)size, stdin)) {
+            printf("\n");
+            exit(EXIT_SUCCESS);
+        }
+        size_t len = strcspn(buf, "\n");
+        int too_long = 0;
+        if (buf[len] == '\n') {
+            buf[len] = '\0';
+        } else {
+            /* The buffer filled up: the line fits only if its end comes next. */
+            int c = getchar();
+            if (c == '\r') {
+                c = getchar();
+            }
+            if (c != '\n' && c != EOF) {
+                too_long = 1;
+                while ((c = getchar()) != '\n' && c != EOF) {
+                }
+            }
+        }
+        len = strlen(buf);
+        if (len > 0 && buf[len - 1] == '\r') {
+            buf[len - 1] = '\0';
+        }
+        if (!too_long) {
+            return;
+        }
+        printf("Too long (at most %lu characters). Try again: ", (unsigned long)(size - 1));
+    }
+}
+
+static void read_int(int *out) {
+    char buf[64];
+    for (;;) {
+        char *end;
+        read_line(buf, sizeof(buf));
+        errno = 0;
+        long v = strtol(buf, &end, 10);
+        while (*end == ' ' || *end == '\t') end++;
+        if (end != buf && *end == '\0' && errno == 0 && v >= INT_MIN && v <= INT_MAX) {
+            *out = (int)v;
+            return;
+        }
+        printf("Please enter a whole number: ");
+    }
+}
+
+static void read_float(float *out) {
+    char buf[64];
+    for (;;) {
+        char *end;
+        read_line(buf, sizeof(buf));
+        errno = 0;
+        float v = strtof(buf, &end);
+        while (*end == ' ' || *end == '\t') end++;
+        if (end != buf && *end == '\0' && errno == 0) {
+            *out = v;
+            return;
+        }
+        printf("Please enter a number: ");
+    }
+}
 
 /* =========================================================
    SUPPLY CHAIN & WAREHOUSE OPTIMIZATION SYSTEM
@@ -58,25 +132,33 @@ void logActivity(const char *msg) {
 
 /* ===================== AUTH ===================== */
 
-void initializeAdmin() {
+void initializeAdmin(void) {
     FILE *fp = fopen("supply_users.dat", "rb");
     if (fp) { fclose(fp); return; }
 
     fp = fopen("supply_users.dat", "wb");
+
+    if (!fp) {
+
+        perror("Cannot create supply_users.dat");
+
+        exit(EXIT_FAILURE);
+
+    }
     User admin = {1, "admin", hashPassword("admin123")};
     fwrite(&admin, sizeof(User), 1, fp);
     fclose(fp);
 }
 
-int login() {
+int login(void) {
     char username[30], password[30];
     unsigned long hash;
     User u;
 
     printf("Username: ");
-    scanf("%s", username);
+    read_line(username, sizeof(username));
     printf("Password: ");
-    scanf("%s", password);
+    read_line(password, sizeof(password));
 
     hash = hashPassword(password);
 
@@ -98,23 +180,23 @@ int login() {
 
 /* ===================== PRODUCT ===================== */
 
-void addProduct() {
+void addProduct(void) {
     FILE *fp = fopen("products.dat", "ab");
     if (!fp) return;
 
     Product p;
-    printf("Product ID: "); scanf("%d", &p.id);
-    printf("Product Name: "); scanf(" %[^\n]", p.name);
-    printf("Quantity: "); scanf("%d", &p.quantity);
-    printf("Cost Per Unit: "); scanf("%f", &p.cost_per_unit);
-    printf("Reorder Level: "); scanf("%d", &p.reorder_level);
+    printf("Product ID: "); read_int(&p.id);
+    printf("Product Name: "); read_line(p.name, sizeof(p.name));
+    printf("Quantity: "); read_int(&p.quantity);
+    printf("Cost Per Unit: "); read_float(&p.cost_per_unit);
+    printf("Reorder Level: "); read_int(&p.reorder_level);
 
     fwrite(&p, sizeof(Product), 1, fp);
     fclose(fp);
     logActivity("Product added.");
 }
 
-void viewProducts() {
+void viewProducts(void) {
     FILE *fp = fopen("products.dat", "rb");
     if (!fp) return;
 
@@ -132,14 +214,14 @@ void viewProducts() {
 
 /* ===================== SUPPLIER ===================== */
 
-void addSupplier() {
+void addSupplier(void) {
     FILE *fp = fopen("suppliers.dat", "ab");
     if (!fp) return;
 
     Supplier s;
-    printf("Supplier ID: "); scanf("%d", &s.id);
-    printf("Supplier Name: "); scanf(" %[^\n]", s.supplier_name);
-    printf("Reliability Score (0-100): "); scanf("%f", &s.reliability_score);
+    printf("Supplier ID: "); read_int(&s.id);
+    printf("Supplier Name: "); read_line(s.supplier_name, sizeof(s.supplier_name));
+    printf("Reliability Score (0-100): "); read_float(&s.reliability_score);
 
     fwrite(&s, sizeof(Supplier), 1, fp);
     fclose(fp);
@@ -148,16 +230,21 @@ void addSupplier() {
 
 /* ===================== SHIPMENT ===================== */
 
-void recordShipment() {
+void recordShipment(void) {
     FILE *pfp = fopen("products.dat", "rb+");
     FILE *sfp = fopen("shipments.dat", "ab");
-    if (!pfp || !sfp) return;
+    if (!pfp || !sfp) {
+        if (pfp) fclose(pfp);
+        if (sfp) fclose(sfp);
+        printf("Could not open the data files.\n");
+        return;
+    }
 
     int id, qty;
     Product p;
 
-    printf("Product ID: "); scanf("%d", &id);
-    printf("Shipment Quantity: "); scanf("%d", &qty);
+    printf("Product ID: "); read_int(&id);
+    printf("Shipment Quantity: "); read_int(&qty);
 
     while (fread(&p, sizeof(Product), 1, pfp)) {
         if (p.id == id) {
@@ -169,7 +256,7 @@ void recordShipment() {
             sh.product_id = id;
             sh.quantity = qty;
             sh.total_cost = qty * p.cost_per_unit;
-            strcpy(sh.timestamp, ctime(&(time_t){time(NULL)}));
+            snprintf(sh.timestamp, sizeof(sh.timestamp), "%s", ctime(&(time_t){time(NULL)}));
 
             fwrite(&sh, sizeof(Shipment), 1, sfp);
             printf("Shipment recorded.\n");
@@ -184,7 +271,7 @@ void recordShipment() {
 
 /* ===================== ANALYTICS ===================== */
 
-void costAnalytics() {
+void costAnalytics(void) {
     FILE *fp = fopen("shipments.dat", "rb");
     if (!fp) return;
 
@@ -224,7 +311,7 @@ void costAnalytics() {
 
 /* ===================== MAIN ===================== */
 
-int main() {
+int main(void) {
     initializeAdmin();
 
     printf("=== SUPPLY CHAIN SYSTEM ===\n");
@@ -241,7 +328,7 @@ int main() {
         printf("5.Cost Analytics\n");
         printf("6.Exit\n");
         printf("Choice: ");
-        scanf("%d", &choice);
+        read_int(&choice);
 
         switch (choice) {
             case 1: addProduct(); break;
